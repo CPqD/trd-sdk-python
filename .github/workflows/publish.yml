@@ -1,0 +1,45 @@
+name: Publish to PyPI
+
+# Publishes with "trusted publishing": PyPI trusts this workflow (GitHub OIDC) and no
+# token is stored. Configure on the PyPI project: repository CPqD/trd-sdk-python,
+# workflow publish.yml, environment "pypi".
+
+on:
+  push:
+    tags: ["v2.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --extra test
+      - run: uv run pytest -q
+      - name: Package version matches the tag
+        run: |
+          version=$(uv run python -c "import cpqd.trd.sdk as s; print(s.__version__)")
+          test "v$version" = "$GITHUB_REF_NAME"
+      - run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

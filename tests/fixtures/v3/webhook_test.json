@@ -1,0 +1,12 @@
+{
+  "body": {
+    "delivered": true,
+    "elapsed_ms": 0,
+    "outcome": "ok",
+    "status_code": 200
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status_code": 200
+}

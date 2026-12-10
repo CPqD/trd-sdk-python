@@ -1,0 +1,76 @@
+"""Python SDK for the CPqD Transcrição de Diálogos (TRD) API v3."""
+
+from cpqd.trd.sdk.async_client import AsyncTranscriptionClient
+from cpqd.trd.sdk.auth import SLTokenProvider, StaticToken, TokenProvider
+from cpqd.trd.sdk.client import TranscriptionClient
+from cpqd.trd.sdk.exceptions import (
+    TRDAPIError,
+    TRDAuthError,
+    TRDConflictError,
+    TRDConnectionError,
+    TRDError,
+    TRDJobNotCompletedError,
+    TRDNotFoundError,
+    TRDOverloadedError,
+    TRDPayloadTooLargeError,
+    TRDPermissionError,
+    TRDRateLimitError,
+    TRDTimeoutError,
+    TRDValidationError,
+    TRDWebhookTokenError,
+)
+from cpqd.trd.sdk.models import (
+    FINAL_STATUSES,
+    Alternative,
+    CreatedJob,
+    Job,
+    JobPage,
+    JobResult,
+    JobStatus,
+    JobStatusResult,
+    ResultPage,
+    Segment,
+    WebhookPayload,
+    WebhookTestResult,
+    WebhookValidateResult,
+    Word,
+)
+
+__version__ = "2.0.0a1"
+
+__all__ = [
+    "FINAL_STATUSES",
+    "Alternative",
+    "AsyncTranscriptionClient",
+    "CreatedJob",
+    "Job",
+    "JobPage",
+    "JobResult",
+    "JobStatus",
+    "JobStatusResult",
+    "ResultPage",
+    "SLTokenProvider",
+    "Segment",
+    "StaticToken",
+    "TRDAPIError",
+    "TRDAuthError",
+    "TRDConflictError",
+    "TRDConnectionError",
+    "TRDError",
+    "TRDJobNotCompletedError",
+    "TRDNotFoundError",
+    "TRDOverloadedError",
+    "TRDPayloadTooLargeError",
+    "TRDPermissionError",
+    "TRDRateLimitError",
+    "TRDTimeoutError",
+    "TRDValidationError",
+    "TRDWebhookTokenError",
+    "TokenProvider",
+    "TranscriptionClient",
+    "WebhookPayload",
+    "WebhookTestResult",
+    "WebhookValidateResult",
+    "Word",
+    "__version__",
+]

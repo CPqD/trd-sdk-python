@@ -1,0 +1,20 @@
+{
+  "body": {
+    "detail": [
+      {
+        "input": 1,
+        "loc": [
+          "config",
+          "recognition",
+          "campo_que_nao_existe"
+        ],
+        "msg": "Extra inputs are not permitted",
+        "type": "extra_forbidden"
+      }
+    ]
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status_code": 422
+}

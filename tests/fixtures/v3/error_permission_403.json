@@ -1,0 +1,9 @@
+{
+  "body": {
+    "detail": "Words hints disabled for this user"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status_code": 403
+}
