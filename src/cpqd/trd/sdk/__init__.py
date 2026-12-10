@@ -17,6 +17,7 @@ from cpqd.trd.sdk.exceptions import (
     TRDRateLimitError,
     TRDTimeoutError,
     TRDValidationError,
+    TRDWebhookSignatureError,
     TRDWebhookTokenError,
 )
 from cpqd.trd.sdk.models import (
@@ -30,13 +31,17 @@ from cpqd.trd.sdk.models import (
     JobStatusResult,
     ResultPage,
     Segment,
+    WebhookEndpoint,
+    WebhookEndpointCreated,
     WebhookPayload,
+    WebhookSecretRotated,
     WebhookTestResult,
     WebhookValidateResult,
     Word,
 )
+from cpqd.trd.sdk.webhook import WebhookReceiver, parse_webhook, verify_signature
 
-__version__ = "2.0.0a1"
+__version__ = "2.0.0a2"
 
 __all__ = [
     "FINAL_STATUSES",
@@ -65,12 +70,19 @@ __all__ = [
     "TRDRateLimitError",
     "TRDTimeoutError",
     "TRDValidationError",
+    "TRDWebhookSignatureError",
     "TRDWebhookTokenError",
     "TokenProvider",
     "TranscriptionClient",
+    "WebhookEndpoint",
+    "WebhookEndpointCreated",
     "WebhookPayload",
+    "WebhookReceiver",
+    "WebhookSecretRotated",
     "WebhookTestResult",
     "WebhookValidateResult",
     "Word",
     "__version__",
+    "parse_webhook",
+    "verify_signature",
 ]

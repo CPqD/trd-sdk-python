@@ -11,6 +11,7 @@ from cpqd.trd.sdk import (
     StaticToken,
     TranscriptionClient,
     TRDAuthError,
+    TRDConflictError,
     TRDConnectionError,
     TRDJobNotCompletedError,
     TRDNotFoundError,
@@ -64,6 +65,20 @@ def test_create_job_by_url():
         client.create_job(url="https://audio.example/a.wav", auth_headers={"X-K": "v"})
     sent = json.loads(rec.requests[0].read())
     assert sent == {"url": "https://audio.example/a.wav", "auth_headers": {"X-K": "v"}}
+
+
+def test_create_job_by_url_with_content_md5():
+    rec = Recorder(respond("create_url"))
+    with client_for(rec) as client:
+        client.create_job(url="https://audio.example/a.wav", content_md5="0123abcd")
+    assert rec.requests[0].headers["Content-MD5"] == "0123abcd"
+
+
+def test_create_job_by_url_content_md5_true():
+    rec = Recorder(respond("create_url"))
+    with client_for(rec) as client, pytest.raises(ValueError, match="hex MD5"):
+        client.create_job(url="https://audio.example/a.wav", content_md5=True)
+    assert rec.requests == []
 
 
 def test_create_job_requires_file_or_url():
@@ -162,6 +177,54 @@ def test_delete_retries_409(no_sleep):
         client.delete_job(JOB_ID)
     assert len(rec.requests) == 2
     assert len(no_sleep) == 1
+
+
+def finishing(retry_after="2"):
+    return respond("delete_finishing_409", **{"Retry-After": retry_after})
+
+
+def test_delete_409_retried_for_the_whole_budget(no_sleep):
+    """Retry-After 2 and the default 30 s budget: 15 retries, well past `retries`."""
+    rec = Recorder(*[finishing()] * 15, respond("delete_ok"))
+    with client_for(rec) as client:
+        client.delete_job(JOB_ID)
+    assert len(rec.requests) == 16
+    assert no_sleep == [2.0] * 15
+
+
+def test_delete_409_gives_up_after_the_budget(no_sleep):
+    rec = Recorder(finishing())
+    with client_for(rec, delete_conflict_timeout=7) as client:
+        with pytest.raises(TRDConflictError) as exc:
+            client.delete_job(JOB_ID)
+    assert no_sleep == [2.0, 2.0, 2.0]  # a 4th wait would go past 7 s
+    assert len(rec.requests) == 4
+    assert exc.value.message == "job is finishing, try again later"
+
+
+def test_delete_409_budget_zero_does_not_retry(no_sleep):
+    rec = Recorder(finishing())
+    with client_for(rec, delete_conflict_timeout=0) as client:
+        with pytest.raises(TRDConflictError):
+            client.delete_job(JOB_ID)
+    assert len(rec.requests) == 1 and no_sleep == []
+
+
+def test_delete_409_and_network_errors_have_separate_counts(no_sleep):
+    """`retries=1` spent on a network error does not stop the 409 retries, and the
+    409s do not spend `retries`."""
+    responses = [finishing(), finishing(), None, finishing(), respond("delete_ok")]
+
+    def handler(request):
+        response = responses.pop(0)
+        if response is None:
+            raise httpx.ConnectError("refused")
+        return response
+
+    with client_for(handler, retries=1) as client:
+        client.delete_job(JOB_ID)
+    assert responses == []
+    assert len(no_sleep) == 4
 
 
 def test_get_retries_503_then_gives_up(no_sleep):

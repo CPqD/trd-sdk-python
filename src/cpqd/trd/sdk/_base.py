@@ -6,12 +6,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import random
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import IO, Any
 
 import httpx
@@ -42,6 +43,9 @@ MISSING_TOKEN = "Request doesn't have the authorization token"
 MIN_SECRET_IN_TEXT = 8
 RETRY_STATUS = frozenset({429, 502, 503, 504})
 IDEMPOTENT = frozenset({"GET", "DELETE"})
+# 503 of the webhook endpoint routes when the API has no master key for the signing
+# secrets: a server configuration problem, not overload.
+SIGNING_NOT_CONFIGURED = "webhook signing not configured"
 
 
 # --- requests ---------------------------------------------------------------------
@@ -134,8 +138,14 @@ def build_create_json(
     tag: str | None,
     callback_urls: list[str] | None,
     auth_headers: Mapping[str, str] | None,
+    content_md5: bool | str | None = None,
 ) -> RequestSpec:
-    """`POST /job/create` with the audio by URL (JSON body)."""
+    """`POST /job/create` with the audio by URL (JSON body). A `content_md5` (hex
+    digest) goes in the `Content-MD5` header, as in the upload: the API checks it
+    against the file it downloads. `content_md5=True` is an error here: the SDK does
+    not have the file to hash."""
+    if content_md5 is True:
+        raise ValueError("content_md5=True needs the file; with url, pass the hex MD5 of the audio")
     body: dict[str, Any] = {"url": url}
     if config is not None:
         body["config"] = dict(config)
@@ -143,7 +153,8 @@ def build_create_json(
         body["callback_urls"] = list(callback_urls)
     if auth_headers:
         body["auth_headers"] = dict(auth_headers)
-    return RequestSpec("POST", "/job/create", params=_tag(tag), json=body)
+    headers = {"Content-MD5": content_md5} if content_md5 else {}
+    return RequestSpec("POST", "/job/create", params=_tag(tag), headers=headers, json=body)
 
 
 def build_webhook_validate(
@@ -223,6 +234,8 @@ def error_from_response(response: httpx.Response) -> TRDAPIError:
     status = response.status_code
     body = _body(response)
     message = _message(body)
+    if status == 503 and message == SIGNING_NOT_CONFIGURED:
+        return TRDAPIError(status, message, body)
     if status in (429, 503):
         kind = TRDRateLimitError if status == 429 else TRDOverloadedError
         return kind(status, message, body, retry_after(response))
@@ -236,18 +249,30 @@ def error_from_response(response: httpx.Response) -> TRDAPIError:
 # --- retries ----------------------------------------------------------------------
 
 
+def is_delete_conflict(method: str, response: httpx.Response | None) -> bool:
+    """409 to a DELETE: the job's billing record is still pending."""
+    return response is not None and response.status_code == 409 and method.upper() == "DELETE"
+
+
 @dataclass(frozen=True)
 class RetryPolicy:
     """How long to wait before retrying a request, or None to not retry.
 
     Only GET and DELETE are retried (never POST: creating a job twice would bill
-    twice), on network errors, 429, 502, 503 and 504, and DELETE also on 409 (job
-    billing pending). The response `Retry-After` takes precedence over the backoff."""
+    twice), on network errors, 429, 502, 503 and 504, up to `retries` times. The
+    response `Retry-After` takes precedence over the backoff (capped by
+    `max_retry_after`).
+
+    A 409 to a DELETE (job billing pending) has its own budget, independent from
+    `retries`: it is retried while the total wait for 409s stays within
+    `delete_conflict_timeout` seconds (0 disables it). Each of those waits is at least
+    `base`, so a `Retry-After: 0` does not turn into a busy loop."""
 
     retries: int = 3
     base: float = 0.5
     cap: float = 8.0
     max_retry_after: float = 60.0
+    delete_conflict_timeout: float = 30.0
     jitter: Callable[[], float] = field(default=lambda: random.uniform(0.5, 1.0), repr=False)
 
     def wait(
@@ -257,24 +282,73 @@ class RetryPolicy:
         *,
         response: httpx.Response | None = None,
         error: Exception | None = None,
+        conflict_waited: float = 0.0,
     ) -> float | None:
+        """`attempt` counts the earlier retries of the same kind: DELETE 409s for a
+        DELETE 409 (with `conflict_waited`, the seconds already waited for them), the
+        others otherwise."""
+        if error is None and is_delete_conflict(method, response):
+            assert response is not None
+            return self._conflict_wait(attempt, conflict_waited, response)
         if attempt >= self.retries or method.upper() not in IDEMPOTENT:
             return None
         if error is not None:
             if not isinstance(error, httpx.TransportError):
                 return None
         elif response is not None:
-            status = response.status_code
-            if status == 409 and method.upper() == "DELETE":
-                pass
-            elif status not in RETRY_STATUS:
+            if response.status_code not in RETRY_STATUS:
                 return None
             after = retry_after(response)
             if after is not None:
                 return min(after, self.max_retry_after)
         else:
             return None
+        return self._backoff(attempt)
+
+    def _backoff(self, attempt: int) -> float:
         return min(self.cap, self.base * 2**attempt) * self.jitter()
+
+    def _conflict_wait(self, attempt: int, waited: float, response: httpx.Response) -> float | None:
+        if self.delete_conflict_timeout <= 0:
+            return None
+        after = retry_after(response)
+        wait = min(after, self.max_retry_after) if after is not None else self._backoff(attempt)
+        wait = max(wait, self.base)
+        if waited + wait > self.delete_conflict_timeout:
+            return None
+        return wait
+
+
+@dataclass
+class Retrying:
+    """Retry state of one request: counts the retries of each kind and the time
+    waited for DELETE 409s."""
+
+    policy: RetryPolicy
+    attempt: int = 0
+    conflicts: int = 0
+    conflict_waited: float = 0.0
+
+    def next(
+        self,
+        method: str,
+        *,
+        response: httpx.Response | None = None,
+        error: Exception | None = None,
+    ) -> float | None:
+        """The wait before the next attempt (already counted), or None to give up."""
+        if error is None and is_delete_conflict(method, response):
+            wait = self.policy.wait(
+                method, self.conflicts, response=response, conflict_waited=self.conflict_waited
+            )
+            if wait is not None:
+                self.conflicts += 1
+                self.conflict_waited += wait
+            return wait
+        wait = self.policy.wait(method, self.attempt, response=response, error=error)
+        if wait is not None:
+            self.attempt += 1
+        return wait
 
 
 # --- authentication ---------------------------------------------------------------
@@ -373,6 +447,45 @@ def spec_query(
 
 def spec_webhook_test(url: str) -> RequestSpec:
     return RequestSpec("POST", "/webhook/test", params={"url": url})
+
+
+ENDPOINTS = "/webhook/endpoints"
+
+
+def spec_webhook_endpoint_create(url: str, *, token: str | None, crt: str | None) -> RequestSpec:
+    body = {k: v for k, v in (("url", url), ("token", token), ("crt", crt)) if v is not None}
+    return RequestSpec("POST", ENDPOINTS, json=body)
+
+
+def spec_webhook_endpoints() -> RequestSpec:
+    return RequestSpec("GET", ENDPOINTS)
+
+
+def spec_webhook_endpoint(endpoint_id: str) -> RequestSpec:
+    return RequestSpec("GET", f"{ENDPOINTS}/{endpoint_id}")
+
+
+def spec_webhook_endpoint_delete(endpoint_id: str) -> RequestSpec:
+    return RequestSpec("DELETE", f"{ENDPOINTS}/{endpoint_id}")
+
+
+def spec_webhook_secret_rotate(
+    endpoint_id: str, *, expire_previous_after: float | timedelta | None
+) -> RequestSpec:
+    """Body only with `expire_previous_after` (whole seconds, rounded up; the API
+    accepts 0 to 604800 and defaults to 24 h)."""
+    path = f"{ENDPOINTS}/{endpoint_id}/secret/rotate"
+    if expire_previous_after is None:
+        return RequestSpec("POST", path)
+    if isinstance(expire_previous_after, timedelta):
+        expire_previous_after = expire_previous_after.total_seconds()
+    return RequestSpec(
+        "POST", path, json={"expire_previous_after": math.ceil(expire_previous_after)}
+    )
+
+
+def spec_webhook_endpoint_test(endpoint_id: str) -> RequestSpec:
+    return RequestSpec("POST", f"{ENDPOINTS}/{endpoint_id}/test")
 
 
 def check_result(job_id: str, response: httpx.Response) -> None:

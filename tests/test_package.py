@@ -6,7 +6,7 @@ from importlib.resources import files
 def test_version():
     import cpqd.trd.sdk
 
-    assert cpqd.trd.sdk.__version__ == "2.0.0a1"
+    assert cpqd.trd.sdk.__version__ == "2.0.0a2"
 
 
 def test_py_typed():

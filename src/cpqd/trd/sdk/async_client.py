@@ -7,7 +7,7 @@ import asyncio
 import ssl
 import time
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import TracebackType
 from typing import IO, Any
 
@@ -26,6 +26,9 @@ from cpqd.trd.sdk.models import (
     JobStatus,
     JobStatusResult,
     ResultPage,
+    WebhookEndpoint,
+    WebhookEndpointCreated,
+    WebhookSecretRotated,
     WebhookTestResult,
     WebhookValidateResult,
 )
@@ -37,7 +40,8 @@ class AsyncTranscriptionClient:
     `base_url` includes the v3 prefix (e.g. ``https://trd.example.com/trd/v3``). The token
     comes from `token`, from `auth` (a `TokenProvider`) or from the TRD_TOKEN
     environment variable. `retries` applies to reads and deletes; job creation is never
-    retried by the SDK."""
+    retried by the SDK. `delete_conflict_timeout` is how long, in seconds, `delete_job`
+    keeps retrying while the job's billing record is pending (409; 0 disables it)."""
 
     def __init__(
         self,
@@ -48,11 +52,14 @@ class AsyncTranscriptionClient:
         timeout: float = 30.0,
         verify: bool | str | ssl.SSLContext = True,
         retries: int = 3,
+        delete_conflict_timeout: float = 30.0,
         http_client: httpx.AsyncClient | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._auth = _base.resolve_auth(token, auth)
-        self._retry = _base.RetryPolicy(retries=retries)
+        self._retry = _base.RetryPolicy(
+            retries=retries, delete_conflict_timeout=delete_conflict_timeout
+        )
         self._clock = clock
         self._base_url = base_url.rstrip("/")
         # a client passed in belongs to the caller: used as is, never closed here
@@ -93,7 +100,7 @@ class AsyncTranscriptionClient:
         self, spec: RequestSpec, secrets: Iterable[str] = (), deadline: float | None = None
     ) -> httpx.Response:
         """Send with retries (never sleeping past `deadline`) and one token renewal."""
-        attempt, renewed = 0, False
+        retrying, renewed = _base.Retrying(self._retry), False
         rewind = _base.rewind(spec)
         while True:
             token = await self._token()
@@ -102,11 +109,10 @@ class AsyncTranscriptionClient:
                     spec.method, self._base_url + spec.path, **_base.request_kwargs(spec, token)
                 )
             except httpx.TransportError as exc:
-                wait = self._retry.wait(spec.method, attempt, error=exc)
+                wait = retrying.next(spec.method, error=exc)
                 if wait is None or _base.past_deadline(self._clock(), wait, deadline):
                     raise TRDConnectionError(f"{spec.method} {spec.path}: {exc}") from None
                 await _base.async_sleep(wait)
-                attempt += 1
                 continue
             if response.is_success:
                 return response
@@ -122,11 +128,10 @@ class AsyncTranscriptionClient:
                 if await self._token() != token:
                     continue  # renewed: send again
                 # the provider cannot renew (e.g. StaticToken): resending would fail again
-            wait = self._retry.wait(spec.method, attempt, response=response)
+            wait = retrying.next(spec.method, response=response)
             if wait is None or _base.past_deadline(self._clock(), wait, deadline):
                 raise _base.scrub(_base.error_from_response(response), secrets)
             await _base.async_sleep(wait)
-            attempt += 1
 
     # --- jobs ---------------------------------------------------------------------
 
@@ -144,7 +149,11 @@ class AsyncTranscriptionClient:
     ) -> Job:
         """Create a job from a file (`file`, multipart upload) or from the audio URL
         (`url`, downloaded by the API; `auth_headers` go with the download). Never
-        retried by the SDK: a 429 or 503 is raised with `retry_after`."""
+        retried by the SDK: a 429 or 503 is raised with `retry_after`.
+
+        `content_md5` (hex digest) is checked by the API against the uploaded or
+        downloaded file. `content_md5=True` computes it from `file` (bytes or a seekable
+        file); with `url` it raises `ValueError`: pass the hex MD5 instead."""
         if (file is None) == (url is None):
             raise ValueError("pass exactly one of file or url")
         if file is not None:
@@ -164,6 +173,7 @@ class AsyncTranscriptionClient:
                 tag=tag,
                 callback_urls=callback_urls,
                 auth_headers=auth_headers,
+                content_md5=content_md5,
             )
         secrets = list((auth_headers or {}).values())
         response = await self._send(spec, secrets)
@@ -191,8 +201,10 @@ class AsyncTranscriptionClient:
         ).job
 
     async def delete_job(self, job_id: str) -> Job:
-        """Delete the job. Retries on its own the 409 the API returns while the job's
-        billing record is pending."""
+        """Delete the job. While the job's billing record is pending the API answers
+        409 (with `Retry-After`); the SDK retries it on its own for up to
+        `delete_conflict_timeout` seconds of waiting (client parameter, default 30),
+        independently from `retries`, and then raises `TRDConflictError`."""
         return JobStatusResult.model_validate(
             (await self._send(_base.spec_delete(job_id))).json()
         ).job
@@ -311,3 +323,50 @@ class AsyncTranscriptionClient:
         return WebhookTestResult.model_validate(
             (await self._send(_base.spec_webhook_test(url))).json()
         )
+
+    # --- webhook endpoints (signed webhooks) -----------------------------------------
+
+    async def webhook_endpoint_create(
+        self, url: str, *, token: str | None = None, crt: str | None = None
+    ) -> WebhookEndpointCreated:
+        """Register the webhook endpoint of `url` (per license and `host:port`) and
+        generate its signing secret (`whsec_...`), returned **only here**: store it.
+        From then on every delivery carries the Standard Webhooks headers (check them
+        with `parse_webhook(..., secret=...)`). An endpoint that already has a secret
+        raises `TRDConflictError` (use `webhook_secret_rotate`). Never retried."""
+        spec = _base.spec_webhook_endpoint_create(url, token=token, crt=crt)
+        response = await self._send(spec, [token or "", crt or ""])
+        return WebhookEndpointCreated.model_validate(response.json())
+
+    async def webhook_endpoints(self) -> list[WebhookEndpoint]:
+        """The license's webhook endpoints (never the secret, token or certificate)."""
+        response = await self._send(_base.spec_webhook_endpoints())
+        return [WebhookEndpoint.model_validate(item) for item in response.json()]
+
+    async def webhook_endpoint(self, endpoint_id: str) -> WebhookEndpoint:
+        response = await self._send(_base.spec_webhook_endpoint(endpoint_id))
+        return WebhookEndpoint.model_validate(response.json())
+
+    async def webhook_endpoint_delete(self, endpoint_id: str) -> None:
+        """Delete the endpoint (token, certificate and secrets): later deliveries go
+        unsigned and without token."""
+        await self._send(_base.spec_webhook_endpoint_delete(endpoint_id))
+
+    async def webhook_secret_rotate(
+        self,
+        endpoint_id: str,
+        *,
+        expire_previous_after: float | timedelta | None = None,
+    ) -> WebhookSecretRotated:
+        """Generate a new signing secret (returned only here). The previous one keeps
+        signing for `expire_previous_after` (seconds or `timedelta`; API default 24 h,
+        at most 7 days; 0 for a leaked secret). Never retried."""
+        spec = _base.spec_webhook_secret_rotate(
+            endpoint_id, expire_previous_after=expire_previous_after
+        )
+        return WebhookSecretRotated.model_validate((await self._send(spec)).json())
+
+    async def webhook_endpoint_test(self, endpoint_id: str) -> WebhookTestResult:
+        """Like `webhook_test`, by endpoint id: the sample delivery is signed."""
+        spec = _base.spec_webhook_endpoint_test(endpoint_id)
+        return WebhookTestResult.model_validate((await self._send(spec)).json())

@@ -11,7 +11,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PrivateAttr
 
 
 class JobStatus(StrEnum):
@@ -135,7 +135,47 @@ class WebhookTestResult(_Model):
     elapsed_ms: int | None = None
 
 
+class WebhookEndpoint(_Model):
+    """A registered webhook endpoint: flags only, never the secret, token or
+    certificate."""
+
+    id: str
+    url: str
+    signed: bool
+    token_set: bool
+    crt_set: bool
+    created_at: datetime | None = None
+
+
+class WebhookEndpointCreated(_Model):
+    """Response of `webhook_endpoint_create`: the signing secret (`whsec_...`) only
+    comes here."""
+
+    id: str
+    url: str
+    secret: str = Field(repr=False)
+    created_at: datetime | None = None
+
+
+class WebhookSecretRotated(_Model):
+    """Response of `webhook_secret_rotate`: the new secret (only here) and when the
+    previous one stops signing."""
+
+    secret: str = Field(repr=False)
+    previous_expires_at: datetime | None = None
+
+
 class WebhookPayload(JobResult):
-    """Body the API posts to the webhook: the result and the registered token."""
+    """Body the API posts to the webhook: the result and the registered token.
+
+    `webhook_id` is the `webhook-id` header of a delivery checked by
+    `parse_webhook(..., secret=...)` (the job id, the same on every retry: deduplicate
+    by it); None when the signature was not checked. It is not a field: it never
+    comes from nor goes into the JSON."""
 
     token: str | None = Field(default=None, repr=False)
+    _webhook_id: str | None = PrivateAttr(default=None)
+
+    @property
+    def webhook_id(self) -> str | None:
+        return self._webhook_id

@@ -97,3 +97,8 @@ class TRDJobNotCompletedError(TRDError):
 
 class TRDWebhookTokenError(TRDError):
     """The token in the webhook body does not match the expected one."""
+
+
+class TRDWebhookSignatureError(TRDError):
+    """The webhook signature (Standard Webhooks headers) is missing, malformed, does
+    not match the secret, or its timestamp is outside the tolerance."""

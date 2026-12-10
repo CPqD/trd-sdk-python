@@ -37,6 +37,17 @@ def fake_api(request: httpx.Request) -> httpx.Response:
         return respond("query_result_page" if result else "query_status_page")
     if path.endswith("/job"):
         return respond("list_page")
+    if "/webhook/endpoints" in path:
+        if path.endswith("/secret/rotate"):
+            return respond("webhook_secret_rotate")
+        if path.endswith("/test"):
+            return respond("webhook_test")
+        if request.method == "POST":
+            return respond("webhook_endpoint_create")
+        if request.method == "DELETE":
+            return respond("webhook_endpoint_delete")
+        last = path.rsplit("/", 1)[-1]
+        return respond("webhook_endpoints" if last == "endpoints" else "webhook_endpoint")
     if request.method == "DELETE":
         return respond("delete_ok")
     if "/webhook/validate" in path:

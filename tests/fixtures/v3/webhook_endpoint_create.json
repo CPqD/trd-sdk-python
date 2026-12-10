@@ -1,0 +1,12 @@
+{
+  "body": {
+    "created_at": "2026-12-10T17:52:05.836000Z",
+    "id": "6b1ae6c515ba127ebca9880c",
+    "secret": "whsec_05tl9txNPVewg9zwzLoIZ4liC4pkQ1Iy7dKokQx3T6w=",
+    "url": "https://93.184.215.14:9443/cb"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status_code": 201
+}

@@ -10,6 +10,7 @@ from cpqd.trd.sdk import (
     JobResult,
     JobStatus,
     TRDAuthError,
+    TRDConflictError,
     TRDConnectionError,
     TRDJobNotCompletedError,
     TRDOverloadedError,
@@ -137,6 +138,50 @@ async def test_delete_retries_409(clock):
     async with client_for(rec, clock) as client:
         await client.delete_job(JOB_ID)
     assert len(rec.requests) == 2 and len(clock.slept) == 1
+
+
+def finishing(retry_after="2"):
+    return respond("delete_finishing_409", **{"Retry-After": retry_after})
+
+
+async def test_delete_409_retried_for_the_whole_budget(clock):
+    rec = Recorder(*[finishing()] * 15, respond("delete_ok"))
+    async with client_for(rec, clock, retries=0) as client:
+        await client.delete_job(JOB_ID)
+    assert len(rec.requests) == 16
+    assert clock.slept == [2.0] * 15
+
+
+async def test_delete_409_gives_up_after_the_budget(clock):
+    rec = Recorder(finishing())
+    async with client_for(rec, clock, delete_conflict_timeout=7) as client:
+        with pytest.raises(TRDConflictError):
+            await client.delete_job(JOB_ID)
+    assert clock.slept == [2.0, 2.0, 2.0]
+    assert len(rec.requests) == 4
+
+
+async def test_delete_409_budget_zero_does_not_retry(clock):
+    rec = Recorder(finishing())
+    async with client_for(rec, clock, delete_conflict_timeout=0) as client:
+        with pytest.raises(TRDConflictError):
+            await client.delete_job(JOB_ID)
+    assert len(rec.requests) == 1 and clock.slept == []
+
+
+async def test_create_job_by_url_with_content_md5():
+    rec = Recorder(respond("create_url"))
+    async with client_for(rec) as client:
+        await client.create_job(url="https://audio.example/a.wav", content_md5="0123abcd")
+    assert rec.requests[0].headers["Content-MD5"] == "0123abcd"
+
+
+async def test_create_job_by_url_content_md5_true():
+    rec = Recorder(respond("create_url"))
+    async with client_for(rec) as client:
+        with pytest.raises(ValueError, match="hex MD5"):
+            await client.create_job(url="https://audio.example/a.wav", content_md5=True)
+    assert rec.requests == []
 
 
 async def test_connection_error(clock):

@@ -71,3 +71,13 @@ def test_body_that_is_not_json():
 def test_message_falls_back_to_message_when_detail_is_empty(detail):
     response = httpx.Response(409, json={"detail": detail, "message": "job is finishing"})
     assert error_from_response(response).message == "job is finishing"
+
+
+def test_503_webhook_signing_not_configured_is_not_overload():
+    """Server configuration (no master key for the signing secrets), not a full queue:
+    waiting does not help."""
+    error = error_from_response(
+        httpx.Response(503, json={"message": "webhook signing not configured"})
+    )
+    assert type(error) is TRDAPIError
+    assert (error.status_code, error.message) == (503, "webhook signing not configured")
