@@ -1,0 +1,16 @@
+{
+  "body": [
+    {
+      "created_at": "2026-12-10T17:52:05.836000Z",
+      "crt_set": false,
+      "id": "6b1ae6c515ba127ebca9880c",
+      "signed": true,
+      "token_set": true,
+      "url": "https://93.184.215.14:9443/cb"
+    }
+  ],
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status_code": 200
+}

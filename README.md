@@ -1,193 +1,409 @@
-SDK - CPQD Transcrição de Diálogos
-==================================
+# Python SDK for CPqD Transcrição de Diálogos (TRD)
 
-O kit de desenvolvimento para o CPQD Transcrição de Diálogos visa
-facilitar a integração do transcritor em aplicações em Python. Ele
-é uma alternativa à [API REST](https://speechweb.cpqd.com.br/trd/docs/latest/)
-oficial, com as seguintes facilidades implementadas:
+`cpqd-trd-sdk` is the Python SDK for the CPqD Transcrição de Diálogos (TRD) API v3:
 
- - Encapsulamento da API REST com a biblioteca `requests`
- - Transcrição por arquivos com resultado síncrono ou via _callback_
+- synchronous (`TranscriptionClient`) and asynchronous (`AsyncTranscriptionClient`) clients with the same methods;
+- waits for results by polling, so the API never has to reach back into your network;
+- a fixed token, a token from the license server (renewed automatically), or your own provider;
+- responses as pydantic models that tolerate new fields;
+- typed errors;
+- helpers to receive the result webhook, with signature verification (Standard Webhooks).
 
-O SDK utiliza a biblioteca [gevent](http://www.gevent.org/) e seu servidor WSGI
-para as chamadas de callback via Webhooks.
+It depends only on `httpx` and `pydantic`. Python 3.12 to 3.15.
 
-## Requisitos e instalação
+> [Português](README.pt-BR.md) | Coming from `cpqdtrd` 1.x? See the [migration guide](docs/MIGRATION-1x.md).
+> The two packages have different names and can be installed side by side while you migrate.
 
-Testado com Python 3.12. Para dependências, ver _requirements.txt_.
-Para instalação automática do SDK e dependências via `pip`, execute a linha abaixo:
+## Installation
 
 ```shell
-$ pip install git+https://github.com/CPqD/trd-sdk-python.git@v1.2.0
+pip install cpqd-trd-sdk
 ```
 
-#### Servidor WSGI para _callbacks_ via Webhooks
+Before the PyPI release, install from the GitHub tag:
 
-O SDK possui um servidor WSGI interno que precisa de exposição de porta para o correto
-funcionamento. Para isso, é necessária a configuração da porta de saída do cliente,
-habilitando a porta em quaisquer _firewalls_ e realizando o _port forwarding_ em _gateways_
-entre a máquina do cliente e a WAN. O trabalho é equivalente a prover um servidor HTTP
-simples para acesso externo.
+```shell
+pip install "cpqd-trd-sdk @ git+https://github.com/CPqD/trd-sdk-python.git@v2.0.0a2"
+```
 
-## Exemplos de uso
+## Usage
 
-#### Inicialização do cliente:
+`base_url` includes the v3 prefix. The token comes from the `token` argument, from a
+provider (`auth`) or from the `TRD_TOKEN` environment variable.
 
 ```python
-from cpqdtrd import TranscriptionClient
+# runnable-example
+from cpqd.trd.sdk import TranscriptionClient
 
-client = TranscriptionClient(
-    api_url="https://speech.cpqd.com.br/trd/v3",
-    webhook_port=443, # Outbound, precisa de redirecionamento para a WAN
-    webhook_host="100.100.100.100", # IP externo ou DNS
-    webhook_listener='0.0.0.0',
-    webhook_protocol="https",
-    username="<username>",
-    password="<password>"
+with TranscriptionClient("https://trd.example.com/trd/v3") as client:  # token in TRD_TOKEN
+    with open("audio.wav", "rb") as f:
+        job = client.create_job(file=f, config={"recognition": {"tasks": ["emotion"]}})
+    result = client.wait_for_result(job.id, timeout=600)
+    for segment in result.segments:
+        text = segment.alternatives[0].text if segment.alternatives else ""
+        print(segment.start, segment.end, segment.speaker, text)
+```
+
+Audio by URL (the API downloads the file; `auth_headers` go with the download). To have
+the API check the downloaded file, pass its MD5 as `content_md5="<hex digest>"`
+(`content_md5=True` computes it only for `file`):
+
+```python
+# runnable-example
+from cpqd.trd.sdk import TranscriptionClient
+
+with TranscriptionClient("https://trd.example.com/trd/v3", token="...") as client:
+    job = client.create_job(
+        url="https://files.example.com/audio.wav",
+        auth_headers={"Authorization": "Basic ..."},
+        tag="batch-12",
     )
+    print(job.id, job.status)
 ```
 
-#### Operação de transcrição simples:
+### Asynchronous client
+
+Same surface, with `await`. Useful to follow many jobs at once without a thread per job:
 
 ```python
-job_id, result = client.transcribe("/caminho/para/audio.wav")
+# runnable-example
+import asyncio
+
+from cpqd.trd.sdk import AsyncTranscriptionClient
+
+
+async def transcribe(paths: list[str]) -> None:
+    async with AsyncTranscriptionClient("https://trd.example.com/trd/v3") as client:
+
+        async def one(path: str):
+            with open(path, "rb") as f:
+                job = await client.create_job(file=f)
+            return await client.wait_for_result(job.id, timeout=600)
+
+        for result in await asyncio.gather(*(one(p) for p in paths)):
+            print(result.job.id, len(result.segments))
+
+
+asyncio.run(transcribe(["audio.wav", "audio.wav"]))
 ```
 
-Alternativamente, o usuário pode escolher apenas iniciar a transcrição
-e esperar pelo resultado posteriormente usando um valor negativo para o
-parâmetro de timeout:
+### Queries
 
 ```python
-job_id = client.transcribe("/caminho/para/audio.wav", timeout=-1)
-result = client.wait_result(job_id)
+# runnable-example
+from datetime import UTC, datetime
+
+from cpqd.trd.sdk import JobStatus, TranscriptionClient
+
+with TranscriptionClient("https://trd.example.com/trd/v3") as client:
+    for job in client.iter_jobs(tag="batch-12"):  # every page
+        print(job.id, job.status)
+    page = client.query_jobs(
+        status=[JobStatus.FAILED], start_date=datetime(2026, 12, 1, tzinfo=UTC)
+    )
+    results = client.query_results(tag=["batch-12"])  # results with the segments
+    csv = client.get_result_csv(page.results[0].job.id)
+    client.delete_job(page.results[0].job.id)
 ```
 
-As operações `transcribe` com `timeout>=0` e `wait_result` por padrão deletam o
-arquivo após o término da transcrição (`delete_after=True`).
+## Authentication
 
-#### Impressão de resultado via _callback_:
+| Option | Use |
+|---|---|
+| `token="..."` or the `TRD_TOKEN` variable | a token you already have |
+| `auth=SLTokenProvider(url, username, password)` | the SDK gets the token from the license server and renews it before it expires |
+| `auth=<your provider>` | any object with `get_token()` and `invalidate(token)` |
 
 ```python
-def callback(job_id, response):
-    print(job_id, response)
+# runnable-example
+from cpqd.trd.sdk import SLTokenProvider, TranscriptionClient
 
-client.register_callback(callback)
-job_id, result = client.transcribe("/caminho/para/audio.wav")
+auth = SLTokenProvider("https://sl.example.com:8443", "username", "password")
+with TranscriptionClient("https://trd.example.com/trd/v3", auth=auth) as client:
+    print(client.list_jobs(limit=10).results)
 ```
 
-É possível melhorar o controle de resultado usando uma classe de contexto para
-armazenar os resultados para uso fora da _callback_.
+When the API rejects the token (403 `Invalid token`, or a 401 from a gateway), the client
+asks the provider for a new one and retries the request once. The token and the password
+never show up in `repr`, logs or error messages.
+
+## Errors
+
+Every exception derives from `TRDError`; API error responses derive from `TRDAPIError`
+(`status_code`, `message`, `body`).
+
+| Exception | When |
+|---|---|
+| `TRDAuthError` | token rejected |
+| `TRDPermissionError` | feature disabled for the license (403) |
+| `TRDNotFoundError` | job or webhook endpoint not found (404) |
+| `TRDConflictError` | 409 (job billing still pending; webhook endpoint that already has a secret) |
+| `TRDPayloadTooLargeError` | file too large or minutes limit (413) |
+| `TRDValidationError` | request rejected by validation (422); details in `errors` |
+| `TRDRateLimitError`, `TRDOverloadedError` | 429 and 503; suggested wait in `retry_after` (the 503 `webhook signing not configured` is a plain `TRDAPIError`: a server setting, waiting does not help) |
+| `TRDConnectionError` | network failure after the retries |
+| `TRDTimeoutError` | `wait_for_result` ran out of time |
+| `TRDJobNotCompletedError` | the job ended FAILED, STOPPED or DELETED (`failure_reason`, `failure_code`) |
+| `TRDWebhookTokenError`, `TRDWebhookSignatureError` | received webhook with a wrong token or an invalid signature |
+
+Reads and deletes are retried on network errors, 429, 502, 503 and 504 (`retries`,
+default 3), honoring `Retry-After`. `delete_job` also retries the 409 the API returns
+while the job's billing record is pending, on its own time budget
+(`delete_conflict_timeout`, default 30 s of waiting, 0 disables it), independent from
+`retries`. **`create_job` is never retried by the SDK**: retrying could create the job
+twice.
 
 ```python
-class Context():
-    def __init__(self):
-        self.results = {}
+# runnable-example
+from cpqd.trd.sdk import TranscriptionClient, TRDOverloadedError
 
-    def callback(self, job_id, response):
-        job = response["job"]
-        if job["status"] == "COMPLETED":
-            job_id = job["id"]
-            segments = response["segments"]
-            self.results[job_id] = {
-                "job": job,
-                "segments": segments}
-
-
-c = Context()
-client.register_callback(c.callback)
-job_id, result = client.transcribe("example.wav")
-print(c.result)
+with TranscriptionClient("https://trd.example.com/trd/v3") as client:
+    try:
+        job = client.create_job(file=open("audio.wav", "rb"))
+    except TRDOverloadedError as exc:
+        print("queue full; try again in", exc.retry_after, "s")
 ```
 
-A operação `transcribe` síncrona, assim como a operação `wait_result` esperam pela
-execução de todos os _callbacks_.
+## Webhook
 
-#### Transcrição de grande volume de arquivos e análise de progresso:
+Polling (`wait_for_result`) is the simplest way to get results and works behind NAT.
+Use the webhook when your service can receive HTTPS calls from the API and you prefer
+not to poll: when a job ends (COMPLETED or FAILED), the API sends
+`POST {callback_url}/{job_id}` with the same body as `get_result` plus the `token` you
+registered.
 
-Utilizando a transcrição não-bloqueante, é possível iniciar a transcrição de
-vários arquivos em sequência, sem a necessidade de esperar o término de
-transcrições anteriores. Na implementação a seguir, usamos a biblioteca
-`tqdm` para exibir a barra de progresso, e o `RLock` da biblioteca
-`gevent` para controle de concorrência.
+### How it works
+
+1. **Register a token** for the URL with `webhook_validate`, once, when your service
+   starts. The API first checks that it reaches the URL; only then does it store the
+   token (and the certificate, if you send one). If it cannot reach the URL, the call
+   returns `reachable=False` and **nothing is stored**: deliveries then go without a
+   token. The registration is per license and per `host:port` (not per path): every
+   URL on the same host and port shares one token, and registering again replaces it.
+2. **Test the delivery** with `webhook_test` (optional): the API posts a sample result
+   (tag `webhook-test`) to your URL along the same path a real job takes (token,
+   certificate, firewall, your handler) and tells you what happened. Not available on
+   TRD 3.14, which answers 404.
+3. **Create jobs** with `callback_urls` (up to 12 URLs, HTTPS only).
+4. **Receive** the result in your service and check it with `parse_webhook`.
+
+What your endpoint must handle:
+
+- **Answer 2xx quickly** and process afterwards. Any other answer (including 3xx: the
+  API does not follow redirects), or no answer within 120 s, is a failed attempt.
+- **Retries:** up to 12 attempts, up to 2 minutes apart. After the last one the API
+  stores the failure in the job's `callback_failure_reason` (for example
+  `https://my-host.example.com/trd: http_500`). The result is still available through
+  `get_result`, so keep polling as a fallback.
+- **The same result can arrive more than once:** make the handler idempotent by
+  `job.id`.
+- **FAILED jobs also trigger the webhook:** check `payload.job.status`.
+- **Security:** the token is a shared secret sent in the body. Generate a long random
+  one (`secrets.token_urlsafe(32)`), keep it out of logs and use HTTPS. With a
+  self-signed certificate, register its PEM in `crt`: the API then trusts only that
+  certificate for your host. Better yet, use [signed webhooks](#signed-webhooks).
+
+### Registering and creating jobs
 
 ```python
-from gevent.lock import RLock
-from glob import glob
-import tqdm
+# runnable-example
+import secrets
 
-to_transcribe = glob("/caminhos/para/audios/*.wav")
+from cpqd.trd.sdk import TranscriptionClient
 
-class Context:
-    def __init__(self):
-        self.results = {}
-        self.lock = RLock()
-        self.pbar = tqdm.tqdm(total=len(to_transcribe))
+CALLBACK_URL = "https://my-host.example.com/trd"  # public address the API can reach
+WEBHOOK_TOKEN = secrets.token_urlsafe(32)  # in practice, read it from your secret store
 
-    def callback(self, job_id, response):
-        job = response["job"]
-        if job["status"] == "COMPLETED":
-            job_id = job["id"]
-            segments = response["segments"]
-            self.results[job_id] = {
-                "job": job,
-                "segments": segments}
-            with self.lock:
-                self.pbar.update(1)
+with TranscriptionClient("https://trd.example.com/trd/v3") as client:
+    # once, when your service starts (crt="-----BEGIN CERTIFICATE-----..." if self-signed)
+    if not client.webhook_validate(CALLBACK_URL, token=WEBHOOK_TOKEN).reachable:
+        print("the API cannot reach the URL: token not registered; check the firewall")
+    test = client.webhook_test(CALLBACK_URL)  # optional; 404 on TRD 3.14
+    print("test delivery:", test.outcome, test.status_code)
 
-c = Context()
-client.register_callback(c.callback)
+    with open("audio.wav", "rb") as f:
+        job = client.create_job(file=f, callback_urls=[CALLBACK_URL])
+    print(job.id, "result goes to", f"{CALLBACK_URL}/{job.id}")
+```
 
-# Armazena todos os job_ids para esperar os resultados.
-job_ids = []
-for path in to_transcribe:
-    job_ids.append(client.transcribe(path, timeout=-1))
-for job_id in job_ids:
-    client.wait_result(job_id)
-for id in c.results:
-    print("id: {}\n\tstatus:{}\n\tfilename:{}\n\tsegments:{}\n".format(
-        id,
-        c.results[id]["job"]["status"],
-        c.results[id]["job"]["filename"],
-        c.results[id]["segments"],
+### Receiving in your service
+
+With FastAPI (any framework works: `parse_webhook` takes the raw body):
+
+```python
+import os
+import queue
+
+from fastapi import FastAPI, HTTPException, Request
+
+from cpqd.trd.sdk import JobStatus, TRDWebhookTokenError
+from cpqd.trd.sdk.webhook import parse_webhook
+
+app = FastAPI()
+WEBHOOK_TOKEN = os.environ["TRD_WEBHOOK_TOKEN"]
+results: queue.Queue = queue.Queue()  # processed by a worker of yours
+seen: set[str] = set()  # in production, a table or cache shared by your instances
+
+
+@app.post("/trd/{job_id}")
+async def trd_result(job_id: str, request: Request) -> dict:
+    try:
+        payload = parse_webhook(await request.body(), expected_token=WEBHOOK_TOKEN)
+    except TRDWebhookTokenError:
+        raise HTTPException(401) from None  # not sent by the TRD
+    except ValueError:
+        raise HTTPException(400) from None  # not a valid result
+    if payload.job.id != job_id or payload.job.tag == "webhook-test":
+        return {}  # sample from webhook_test, or a URL mismatch: nothing to do
+    if payload.job.id in seen:
+        return {}  # repeated delivery
+    seen.add(payload.job.id)
+    if payload.job.status is JobStatus.FAILED:
+        print("job failed:", payload.job.failure_code, payload.job.failure_reason)
+    else:
+        results.put(payload)  # answer now, process later
+    return {}
+```
+
+### Receiving in tests and scripts
+
+`WebhookReceiver` runs a small server on a thread (standard library only) and lets
+you wait for a job's result. For HTTPS, pass the `ssl.SSLContext` of your
+certificate: the SDK does not generate certificates.
+
+```python
+import ssl
+
+from cpqd.trd.sdk import TranscriptionClient
+from cpqd.trd.sdk.webhook import WebhookReceiver
+
+tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+tls.load_cert_chain("server.crt", "server.key")
+token = "a-long-random-token"
+public_url = "https://my-host.example.com:8443"  # where the API reaches this machine
+
+with (
+    TranscriptionClient("https://trd.example.com/trd/v3") as client,
+    WebhookReceiver("0.0.0.0", 8443, expected_token=token, ssl_context=tls) as receiver,
+):
+    with open("server.crt") as crt:
+        client.webhook_validate(public_url, token=token, crt=crt.read())
+    with open("audio.wav", "rb") as f:
+        job = client.create_job(file=f, callback_urls=[public_url])
+    payload = receiver.wait(job.id, timeout=600)
+    print(payload.job.status, len(payload.segments))
+```
+
+### Signed webhooks
+
+An endpoint registered with `webhook_endpoint_create` gets a signing secret
+(`whsec_...`) generated by the TRD, and every delivery to it is signed following
+[Standard Webhooks](https://www.standardwebhooks.com/) v1:
+
+> **Server version.** Signed webhooks need a TRD release newer than 3.14. On TRD 3.14
+> the `webhook_endpoint*` methods raise `TRDNotFoundError` (404) and deliveries carry no
+> signature headers, so `parse_webhook(secret=...)` raises `TRDWebhookSignatureError` and
+> `WebhookReceiver(secret=...)` answers 401 to every delivery. Until your server supports
+> it, keep receiving without `secret` (token check only).
+
+| Header | Value |
+|---|---|
+| `webhook-id` | the job id, the same on every retry: deduplicate by it |
+| `webhook-timestamp` | Unix seconds of the attempt |
+| `webhook-signature` | `v1,<base64 HMAC-SHA256>` of `{id}.{timestamp}.{raw body}`; two, space-separated, while a rotation is in progress |
+
+The endpoint is per license and `host:port`, like `webhook_validate`; an endpoint
+registered there and without a secret gets one, keeping its token and certificate.
+During the v3 the body still carries the `token` you registered, so you can check both.
+
+**The secret is returned only once**, by `webhook_endpoint_create` and
+`webhook_secret_rotate`: store it in your secret store right away.
+
+```python
+# runnable-example
+from datetime import timedelta
+
+from cpqd.trd.sdk import TranscriptionClient
+
+CALLBACK_URL = "https://my-host.example.com/trd"
+
+with TranscriptionClient("https://trd.example.com/trd/v3") as client:
+    created = client.webhook_endpoint_create(CALLBACK_URL)  # TRDConflictError if it has one
+    print("store it now:", created.id, created.secret[:6] + "...")
+    print(client.webhook_endpoint_test(created.id).outcome)  # signed sample delivery
+    for endpoint in client.webhook_endpoints():
+        print(endpoint.id, endpoint.url, endpoint.signed, endpoint.token_set)
+
+    # later: new secret; the previous one keeps signing for a day (0 if it leaked)
+    rotated = client.webhook_secret_rotate(created.id, expire_previous_after=timedelta(days=1))
+    print("old secret valid until", rotated.previous_expires_at)
+    # client.webhook_endpoint_delete(created.id) -> deliveries go unsigned and without token
+```
+
+Check the signature with `parse_webhook(body, headers, secret=...)`. It verifies the
+headers **before** reading the body (an unsigned or tampered delivery raises
+`TRDWebhookSignatureError`), rejects timestamps more than `tolerance` seconds (300)
+away from now, and returns the payload with `payload.webhook_id`. The signature covers
+the bytes as sent: pass the **raw** body (`await request.body()`), never a re-serialized
+JSON. While you rotate, pass both secrets (`secret=[new, old]`). `verify_signature` does
+only the check and returns the `webhook-id`.
+
+```python
+import os
+
+from fastapi import FastAPI, HTTPException, Request
+
+from cpqd.trd.sdk import TRDWebhookSignatureError, TRDWebhookTokenError
+from cpqd.trd.sdk.webhook import parse_webhook
+
+app = FastAPI()
+WEBHOOK_SECRET = os.environ["TRD_WEBHOOK_SECRET"]  # whsec_..., from your secret store
+WEBHOOK_TOKEN = os.environ["TRD_WEBHOOK_TOKEN"]
+seen: set[str] = set()  # in production, a table or cache shared by your instances
+
+
+@app.post("/trd/{job_id}")
+async def trd_result(job_id: str, request: Request) -> dict:
+    try:
+        payload = parse_webhook(
+            await request.body(),  # raw body: the signature covers these bytes
+            request.headers,
+            secret=WEBHOOK_SECRET,
+            expected_token=WEBHOOK_TOKEN,  # optional: the token still comes in v3
         )
-    )
+    except (TRDWebhookSignatureError, TRDWebhookTokenError):
+        raise HTTPException(401) from None
+    except ValueError:
+        raise HTTPException(400) from None
+    if payload.webhook_id in seen:
+        return {}  # repeated delivery (same webhook-id on every retry)
+    seen.add(payload.webhook_id)
+    ...  # answer now, process later
+    return {}
 ```
 
-## Autenticação JWT
-O SDK passa a fornecer autenticação utilizando tokens de autenticação em 
-formato JWT. Os tokens são gerados automaticamente com a inicialização da classe 
-de transcrição, além disso em cada requisição são feitas validações do tempo de 
-vida do token.
+`WebhookReceiver` checks it too: with `secret=...` a delivery without a valid signature
+gets 401 and is not recorded.
 
 ```python
-from cpqdtrd import TranscriptionClient
+from cpqd.trd.sdk.webhook import WebhookReceiver
 
-client = TranscriptionClient(
-    api_url="https://speech.cpqd.com.br/trd/v3",
-    webhook_port=443, # Outbound, precisa de redirecionamento para a WAN
-    webhook_host="100.100.100.100", # IP externo ou DNS
-    webhook_listener='0.0.0.0',
-    webhook_protocol="https",
-    sl_username="<Usuário da licença>",
-    sl_password="<Senha da licença>",
-    sl_host="<Servidor de Autenticação>",
-    sl_port="<Porta de Autenticação>",
-    sl_protocol="https", # Opcional: Padrão é "https"
-    sl_token=None        # Opcional: Insira um token válido caso não queira utilizar as credenciais acima para gerar um novo
-    )
+with WebhookReceiver("0.0.0.0", 8443, secret="whsec_...", ssl_context=tls) as receiver:
+    payload = receiver.wait(job.id, timeout=600)
+    print(payload.webhook_id, payload.job.status)
 ```
 
-## Segurança
+## Development
 
-O SDK também serve de exemplo para uma implementação aderente aos requisitos
-de segurança da integração em nuvem com a
-[API de Webhook](https://speechweb.cpqd.com.br/trd/docs/2.4/api_rest/api_webhook.html)
-do Transcritor de Diálogos do CPQD. Ele implementa de forma transparente ao usuário
-as seguintes medidas de segurança:
+```shell
+uv run --extra test pytest
+uv run ruff format --check . && uv run ruff check . && uv run ty check src
+```
 
- - Serviço HTTPs usando o PyWSGI, com registro de certificado e token de validação
-   via endpoint `/webhook/validate`
- - Par de chave privada e certificado efêmeros, com tempo de vida restrito à
-   instância da classe `TranscriptionClient`
- - Verificação de token em todos os _callbacks_ registrados via método
-   `TranscriptionClient.register_callback()`
+The tests use real v3 responses in `tests/fixtures/v3/`, recorded by the
+`apps/transcription-api/tests/api/test_sdk_fixtures.py` test of the TRD repository
+(`UPDATE_SDK_FIXTURES=1`; `tests/fixtures/split_fixtures.py` writes one file per response).
+
+## License
+
+Apache 2.0.

@@ -1,0 +1,171 @@
+{
+  "body": {
+    "aggregate_results": null,
+    "descriptor": null,
+    "job": {
+      "callback_failure_reason": "",
+      "callback_urls": [],
+      "completed_at": "2026-12-10T02:07:06.861000+00:00",
+      "config": {
+        "biometric": {
+          "channel_identifier": null,
+          "repository_uri": null,
+          "voiceprint_identifier": []
+        },
+        "diarization": {
+          "clustering": {
+            "enabled": true,
+            "segments": null,
+            "speakers": null,
+            "threshold": -0.4
+          },
+          "descriptor": {
+            "enabled": false
+          },
+          "vad": {
+            "chunk_max_length": 3600.0,
+            "chunk_max_silence": 1200.0,
+            "dual_tone": {
+              "col_freq": [
+                440,
+                1209,
+                1336,
+                1477,
+                1633
+              ],
+              "digits_size": 4,
+              "enabled": false,
+              "factor_energy": 0.5,
+              "min_duration": 0.012,
+              "reverse_twist_energy": 0.158,
+              "row_freq": [
+                350,
+                697,
+                770,
+                852,
+                941
+              ],
+              "twist_energy": 0.251
+            },
+            "threshold": null
+          },
+          "version": "v1"
+        },
+        "normalization": {},
+        "priority": 50,
+        "recasepunc": {
+          "enabled": false,
+          "use_exclamation": false,
+          "use_inverted_symbols": false
+        },
+        "recognition": {
+          "decoder": {
+            "confidence_threshold": 10,
+            "max_sentences": 1,
+            "word_details": 1
+          },
+          "enabled": true,
+          "hints_words": [],
+          "language": null,
+          "lm": "builtin:slm/callcenter-small",
+          "tasks": [],
+          "textify": {
+            "enabled": false
+          }
+        },
+        "sample_rate_hertz": null
+      },
+      "created_at": "2026-12-10T02:07:06.844000+00:00",
+      "diarized_at": "2026-12-10T02:07:06.861000+00:00",
+      "failure_code": null,
+      "failure_reason": "",
+      "filename": "nasceu.wav",
+      "id": "6b1a094a665a769ad1d82526",
+      "media": {
+        "input": null,
+        "md5": "18eef3c06a975dc8cd1adad4ae662824",
+        "output": {
+          "channels": [
+            {
+              "channel": 1,
+              "dtmf": [],
+              "duration": 2.5,
+              "silence": false,
+              "speech": 1.8
+            }
+          ],
+          "redundant_channel": false,
+          "silence": 0.0
+        },
+        "size": 72544
+      },
+      "started_at": null,
+      "status": "COMPLETED",
+      "tag": "sdk-fixtures"
+    },
+    "segments": [
+      {
+        "alternatives": [
+          {
+            "language": "pt-BR",
+            "lm": "builtin:slm/general",
+            "score": 92.0,
+            "text": "nasceu",
+            "text_recasepunc": "Nasceu.",
+            "words": [
+              {
+                "end_time": 0.9,
+                "score": 92.0,
+                "start_time": 0.2,
+                "text": "nasceu"
+              }
+            ]
+          }
+        ],
+        "channel": 1,
+        "end": 1.4,
+        "speaker": "1",
+        "start": 0.1,
+        "status": "RECOGNIZED",
+        "task_results": {
+          "gender": {
+            "label": "female",
+            "score": 0.81
+          }
+        }
+      },
+      {
+        "alternatives": [
+          {
+            "language": null,
+            "lm": null,
+            "score": null,
+            "text": null,
+            "text_recasepunc": null,
+            "words": null
+          }
+        ],
+        "channel": 1,
+        "end": 2.0,
+        "speaker": null,
+        "start": 1.5,
+        "status": "NO_MATCH",
+        "task_results": {}
+      },
+      {
+        "alternatives": null,
+        "channel": 1,
+        "end": 2.3,
+        "speaker": null,
+        "start": 2.1,
+        "status": "NO_SPEECH",
+        "task_results": {}
+      }
+    ],
+    "token": "TOKEN-DO-WEBHOOK"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status_code": 200
+}

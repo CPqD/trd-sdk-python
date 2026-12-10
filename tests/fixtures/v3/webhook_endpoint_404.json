@@ -1,0 +1,9 @@
+{
+  "body": {
+    "message": "webhook endpoint not found"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status_code": 404
+}

@@ -1,0 +1,7 @@
+{
+  "body": "0;1;00:00:00.100;00:00:01.400;1;nasceu;92.0\n1;1;00:00:01.500;00:00:02.000;None;None;None\n2;1;00:00:02.100;00:00:02.300;None;;\n",
+  "headers": {
+    "content-type": "text/csv; charset=utf-8"
+  },
+  "status_code": 200
+}

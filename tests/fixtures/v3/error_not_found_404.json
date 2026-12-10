@@ -1,0 +1,9 @@
+{
+  "body": {
+    "message": "Job <6b1a094b665a769ad1d8253a> not found"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status_code": 404
+}

@@ -1,0 +1,80 @@
+{
+  "body": {
+    "job": {
+      "callback_failure_reason": "",
+      "callback_urls": [],
+      "config": {
+        "biometric": {
+          "voiceprint_identifier": []
+        },
+        "diarization": {
+          "clustering": {
+            "enabled": true,
+            "threshold": -0.4
+          },
+          "descriptor": {
+            "enabled": false
+          },
+          "vad": {
+            "chunk_max_length": 3600.0,
+            "chunk_max_silence": 1200.0,
+            "dual_tone": {
+              "col_freq": [
+                440,
+                1209,
+                1336,
+                1477,
+                1633
+              ],
+              "digits_size": 4,
+              "enabled": false,
+              "factor_energy": 0.5,
+              "min_duration": 0.012,
+              "reverse_twist_energy": 0.158,
+              "row_freq": [
+                350,
+                697,
+                770,
+                852,
+                941
+              ],
+              "twist_energy": 0.251
+            }
+          },
+          "version": "v1"
+        },
+        "normalization": {},
+        "priority": 50,
+        "recasepunc": {
+          "enabled": false,
+          "use_exclamation": false,
+          "use_inverted_symbols": false
+        },
+        "recognition": {
+          "decoder": {
+            "confidence_threshold": 10,
+            "max_sentences": 1,
+            "word_details": 1
+          },
+          "enabled": true,
+          "hints_words": [],
+          "lm": "builtin:slm/callcenter-small",
+          "tasks": [],
+          "textify": {
+            "enabled": false
+          }
+        }
+      },
+      "created_at": "2026-12-10T02:07:06.797079+00:00",
+      "failure_reason": "",
+      "filename": "/audio/nasceu.wav",
+      "id": "6b1a094a665a769ad1d82525",
+      "status": "QUEUED",
+      "tag": "sdk-fixtures"
+    }
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status_code": 200
+}

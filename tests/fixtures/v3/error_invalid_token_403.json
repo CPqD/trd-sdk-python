@@ -1,0 +1,9 @@
+{
+  "body": {
+    "detail": "Invalid token"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status_code": 403
+}
